@@ -46,6 +46,12 @@
       "namespace_id": "1004",
       "simple": { "limit": 30, "period": 60 },
     },
+    // Email sign-in, per account, on top of AUTH_LIMIT's per-IP limit.
+    {
+      "name": "ACCOUNT_LIMIT",
+      "namespace_id": "1005",
+      "simple": { "limit": 5, "period": 60 },
+    },
     // MCP tool calls, per signed-in user.
     {
       "name": "MCP_LIMIT",

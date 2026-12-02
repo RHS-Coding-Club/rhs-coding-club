@@ -38,7 +38,7 @@ test('home page renders', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Join the club' }).first()).toBeVisible()
 })
 
-test('footer newsletter form subscribes an email', async ({ page }) => {
+test('footer newsletter form asks the address to confirm', async ({ page }) => {
   await page.goto('/')
   const email = `e2e-${Date.now()}-${Math.floor(Math.random() * 1e6)}@test.local`
   const input = page.getByLabel('Email for the newsletter')
@@ -47,7 +47,9 @@ test('footer newsletter form subscribes an email', async ({ page }) => {
   await expect(async () => {
     await input.fill(email)
     await page.getByRole('button', { name: 'Subscribe' }).click()
-    await expect(page.getByText("You're on the list")).toBeVisible({ timeout: 2000 })
+    await expect(page.getByText('Check your inbox and confirm')).toBeVisible({
+      timeout: 2000,
+    })
   }).toPass({ timeout: 15_000 })
 })
 
@@ -311,4 +313,17 @@ test('the contact form flags missing fields, then sends', async ({ page }) => {
   await form.getByRole('button', { name: 'Send message' }).click()
   await expect(page.getByRole('heading', { name: 'Message sent' })).toBeVisible()
   await expect(page.getByText(email)).toBeVisible()
+})
+
+test('a broken newsletter confirm link says so and changes nothing', async ({ page }) => {
+  await page.goto('/newsletter/confirm?token=not-a-real-token')
+  await expect(
+    page.getByRole('heading', { name: 'This link doesn’t work.' }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Confirm' })).toHaveCount(0)
+})
+
+test('a blocked Google or GitHub sign-in points to Forgot password', async ({ page }) => {
+  await page.goto('/login?error=account_not_linked')
+  await expect(page.getByRole('alert')).toContainText('Forgot password?')
 })

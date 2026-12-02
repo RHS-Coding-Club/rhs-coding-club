@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, isNotNull } from 'drizzle-orm'
 import { env } from 'cloudflare:workers'
 import { WorkerMailer } from 'worker-mailer'
 import type { Db } from '#/db'
@@ -193,7 +193,7 @@ export async function recipientById(db: Db, userId: string, topic: EmailTopic) {
   return u && wantsTopic(u.emailPrefs, topic) ? u : null
 }
 
-/** Active newsletter subscribers with their unsubscribe tokens. */
+/** Confirmed, still-subscribed newsletter addresses with their unsubscribe tokens. */
 export async function newsletterRecipients(db: Db) {
   return db
     .select({
@@ -201,5 +201,10 @@ export async function newsletterRecipients(db: Db) {
       token: schema.newsletterSubscriber.unsubscribeToken,
     })
     .from(schema.newsletterSubscriber)
-    .where(and(isNull(schema.newsletterSubscriber.unsubscribedAt)))
+    .where(
+      and(
+        isNull(schema.newsletterSubscriber.unsubscribedAt),
+        isNotNull(schema.newsletterSubscriber.confirmedAt),
+      ),
+    )
 }

@@ -1,6 +1,10 @@
-import { createMiddleware, createServerFn } from '@tanstack/react-start'
+import {
+  createMiddleware,
+  createServerFn,
+  createServerOnlyFn,
+} from '@tanstack/react-start'
 import { getRequestHeaders } from '@tanstack/react-start/server'
-import { eq } from 'drizzle-orm'
+import { and, eq, gt } from 'drizzle-orm'
 import { getDb, schema } from '#/db'
 import { getAuth } from '#/lib/auth'
 import { hasRole, isRole } from '#/lib/roles'
@@ -26,27 +30,41 @@ export class AuthError extends Error {
   }
 }
 
-async function readSessionUser(): Promise<SessionUser | null> {
-  const session = await getAuth().api.getSession({ headers: getRequestHeaders() })
-  if (!session) return null
-  // The session comes from a 5-minute cookie cache, so role and avatar are
-  // re-read from the user row: a promotion, demotion, or new avatar applies on
-  // the very next request instead of when the cache expires.
-  const row = await getDb().query.user.findFirst({
-    where: eq(schema.user.id, session.user.id),
-    columns: { name: true, image: true, role: true, avatarKey: true },
-  })
-  if (!row) return null
-  return {
-    id: session.user.id,
-    name: row.name,
-    email: session.user.email,
-    image: row.image ?? null,
-    avatarKey: row.avatarKey ?? null,
-    // Read defensively so a bad value can never grant more than guest.
-    role: isRole(row.role) ? row.role : 'guest',
-  }
-}
+/**
+ * The signed-in user, read past Better Auth's 5-minute cookie cache. The cache
+ * would keep a session working after it was revoked (a password reset, signing
+ * out other devices), and keep an old role or avatar, so the session row and
+ * the user row are both checked on every call, in one query.
+ */
+export const readSessionUser = createServerOnlyFn(
+  async (): Promise<SessionUser | null> => {
+    const session = await getAuth().api.getSession({ headers: getRequestHeaders() })
+    if (!session) return null
+    const { user: u, session: s } = schema
+    const row = await getDb()
+      .select({ name: u.name, image: u.image, role: u.role, avatarKey: u.avatarKey })
+      .from(s)
+      .innerJoin(u, eq(u.id, s.userId))
+      .where(
+        and(
+          eq(s.id, session.session.id),
+          eq(s.userId, session.user.id),
+          gt(s.expiresAt, new Date()),
+        ),
+      )
+      .get()
+    if (!row) return null
+    return {
+      id: session.user.id,
+      name: row.name,
+      email: session.user.email,
+      image: row.image ?? null,
+      avatarKey: row.avatarKey ?? null,
+      // Read defensively so a bad value can never grant more than guest.
+      role: isRole(row.role) ? row.role : 'guest',
+    }
+  },
+)
 
 /** The signed-in user, or null. Safe to call from any loader. */
 export const getSessionUser = createServerFn({ method: 'GET' }).handler(readSessionUser)

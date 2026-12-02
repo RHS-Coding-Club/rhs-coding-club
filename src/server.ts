@@ -1,5 +1,12 @@
 import handler from '@tanstack/react-start/server-entry'
-import { isAuthWrite, isOAuthRoute, isRateLimited } from '#/lib/rate-limit'
+import {
+  SIGN_IN_EMAIL,
+  clientKey,
+  isAuthWrite,
+  isOAuthRoute,
+  isRateLimited,
+  signInAccountKey,
+} from '#/lib/rate-limit'
 import { withSecurityHeaders } from '#/lib/security-headers'
 import { runScheduled } from '#/services/cron'
 
@@ -19,10 +26,16 @@ export default {
       : isOAuthRoute(pathname)
         ? env.OAUTH_LIMIT
         : null
-    if (
-      limiter &&
-      (await isRateLimited(limiter, request.headers.get('cf-connecting-ip')))
-    ) {
+    const ip = clientKey(request.headers)
+    const overLimit =
+      (limiter && (await isRateLimited(limiter, ip))) ||
+      // Per account too, so rotating networks can't guess one member's
+      // password without limit. Skipped without an IP (local dev and tests).
+      (ip !== null &&
+        request.method === 'POST' &&
+        pathname === SIGN_IN_EMAIL &&
+        (await isRateLimited(env.ACCOUNT_LIMIT, await signInAccountKey(request))))
+    if (overLimit) {
       return secure(
         Response.json(
           { code: 'RATE_LIMITED', message: 'Too many attempts. Try again in a minute.' },

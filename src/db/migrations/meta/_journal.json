@@ -29,6 +29,13 @@
       "when": 1795477759709,
       "tag": "0003_mcp_client_approval",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796228934181,
+      "tag": "0004_upload_newsletter_confirm",
+      "breakpoints": true
     }
   ]
 }

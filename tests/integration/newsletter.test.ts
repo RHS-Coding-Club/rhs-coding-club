@@ -4,6 +4,7 @@ import { env } from 'cloudflare:workers'
 import { getDb, schema } from '#/db'
 import { fakeMailer } from './fake-mailer'
 import {
+  confirmByToken,
   deleteIssueDraft,
   issueEmail,
   resubscribeByToken,
@@ -48,6 +49,35 @@ describe('subscribeEmail', () => {
     expect(row?.unsubscribedAt).toBeNull()
   })
 
+  it('emails one confirmation link, and another only after a day', async () => {
+    const { sent } = fakeMailer()
+    const day = new Date('2026-05-01T12:00:00Z')
+    await subscribeEmail(db, 'Confirm.Me@test.local', day)
+    await subscribeEmail(db, 'confirm.me@test.local', new Date(day.getTime() + 60_000))
+    expect(sent).toHaveLength(1)
+    const token = await tokenOf('confirm.me@test.local')
+    expect(sent[0]?.to).toBe('confirm.me@test.local')
+    expect(sent[0]?.html).toContain(`/newsletter/confirm?token=${token}`)
+
+    await subscribeEmail(
+      db,
+      'confirm.me@test.local',
+      new Date(day.getTime() + 25 * 3600_000),
+    )
+    expect(sent).toHaveLength(2)
+
+    // Confirmed: asking again sends nothing.
+    await confirmByToken(db, token)
+    await subscribeEmail(
+      db,
+      'confirm.me@test.local',
+      new Date(day.getTime() + 60 * 3600_000),
+    )
+    expect(sent).toHaveLength(2)
+    vi.restoreAllMocks()
+    env.GMAIL_APP_PASSWORD = ''
+  })
+
   it('treats a duplicate (any case) as a no-op', async () => {
     await subscribeEmail(db, 'dup@test.local')
     const before = await tokenOf('dup@test.local')
@@ -66,10 +96,17 @@ describe('unsubscribe by token', () => {
   it('looking a token up never changes anything', async () => {
     await subscribeEmail(db, 'reader@test.local')
     const token = await tokenOf('reader@test.local')
+    // Opening the confirmation link (a GET, maybe a mail scanner) confirms nothing.
     expect(await subscriberByToken(db, token)).toEqual({
+      status: 'pending',
+      email: 'reader@test.local',
+    })
+    expect((await subscriberByToken(db, token)).status).toBe('pending')
+    expect(await confirmByToken(db, token)).toEqual({
       status: 'active',
       email: 'reader@test.local',
     })
+    expect((await confirmByToken(db, token)).status).toBe('active')
     // Visiting the page (a GET) only reads; still subscribed afterwards.
     await subscriberByToken(db, token)
     const row = await db.query.newsletterSubscriber.findFirst({
@@ -118,9 +155,14 @@ describe('issues', () => {
     expect(m.text).toContain('H2O signups open Friday.')
   })
 
-  it('sends once, only to active subscribers, each with their own link', async () => {
+  it('sends once, only to confirmed subscribers, each with their own link', async () => {
     await subscribeEmail(db, 'gone@test.local')
+    await confirmByToken(db, await tokenOf('gone@test.local'))
     await unsubscribeByToken(db, await tokenOf('gone@test.local'))
+    // Typed in by someone, never confirmed by the address owner.
+    await subscribeEmail(db, 'never-confirmed@test.local')
+    for (const email of ['ada@test.local', 'dup@test.local'])
+      await confirmByToken(db, await tokenOf(email))
 
     const { sent } = fakeMailer()
 
@@ -130,8 +172,13 @@ describe('issues', () => {
     })
     const result = await sendIssue(db, id, new Date(5000))
 
-    const active = ['ada@test.local', 'dup@test.local', 'reader@test.local']
-    expect(result).toMatchObject({ recipients: 3, sent: 3, failed: 0 })
+    const active = [
+      'ada@test.local',
+      'confirm.me@test.local',
+      'dup@test.local',
+      'reader@test.local',
+    ]
+    expect(result).toMatchObject({ recipients: 4, sent: 4, failed: 0 })
     expect(sent.map((m) => m.to).sort()).toEqual(active)
     for (const m of sent) {
       const token = await tokenOf(m.to)
@@ -143,11 +190,11 @@ describe('issues', () => {
       where: eq(schema.newsletterIssue.id, id),
     })
     expect(issue?.sentAt?.getTime()).toBe(5000)
-    expect(issue?.recipientCount).toBe(3)
+    expect(issue?.recipientCount).toBe(4)
 
     // A second send (double click, second officer) is refused and mails nobody.
     await expect(sendIssue(db, id)).rejects.toThrow(/already sent/)
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(4)
 
     // Sent issues are frozen.
     await expect(

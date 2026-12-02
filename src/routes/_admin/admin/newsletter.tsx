@@ -75,10 +75,11 @@ function AdminNewsletter() {
     <>
       <AdminPageHeader
         title="Newsletter"
-        description="Write an issue, check it, and send it to everyone who signed up in the site footer."
+        description="Write an issue, check it, and send it to everyone who signed up in the site footer and confirmed their address."
         actions={
           <div className="flex gap-6 text-right">
             <Count n={counts.active} label="active" />
+            <Count n={counts.pending} label="unconfirmed" muted />
             <Count n={counts.unsubscribed} label="unsubscribed" muted />
           </div>
         }
@@ -294,12 +295,12 @@ function IssueHistory({ issues }: { issues: Data['issues'] }) {
 
 function Subscribers({ rows }: { rows: Data['subscribers'] }) {
   const [query, setQuery] = useState('')
-  const [show, setShow] = useState<'all' | 'active' | 'unsubscribed'>('all')
+  const [show, setShow] = useState<'all' | 'active' | 'pending' | 'unsubscribed'>('all')
   const q = query.trim().toLowerCase()
+  const statusOf = (r: (typeof rows)[number]) =>
+    r.unsubscribedAt ? 'unsubscribed' : r.confirmedAt ? 'active' : 'pending'
   const visible = rows.filter(
-    (r) =>
-      (!q || r.email.includes(q)) &&
-      (show === 'all' || (show === 'active' ? !r.unsubscribedAt : r.unsubscribedAt)),
+    (r) => (!q || r.email.includes(q)) && (show === 'all' || statusOf(r) === show),
   )
 
   function exportCsv() {
@@ -333,6 +334,7 @@ function Subscribers({ rows }: { rows: Data['subscribers'] }) {
           <TabsList>
             <TabsTrigger value="all">All</TabsTrigger>
             <TabsTrigger value="active">Active</TabsTrigger>
+            <TabsTrigger value="pending">Unconfirmed</TabsTrigger>
             <TabsTrigger value="unsubscribed">Unsubscribed</TabsTrigger>
           </TabsList>
         </Tabs>
@@ -367,6 +369,8 @@ function Subscribers({ rows }: { rows: Data['subscribers'] }) {
                       <span className="text-muted-foreground text-xs">
                         Unsubscribed {fmtDate(r.unsubscribedAt, 'short')}
                       </span>
+                    ) : !r.confirmedAt ? (
+                      <span className="text-muted-foreground text-xs">Unconfirmed</span>
                     ) : (
                       <span className="rounded-full bg-success/12 px-2 py-0.5 text-xs text-success">
                         Active

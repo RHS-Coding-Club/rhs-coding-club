@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { canonicalMailbox } from '#/lib/email-address'
-import { isAuthWrite, isOAuthRoute } from '#/lib/rate-limit'
+import { clientKey, isAuthWrite, isOAuthRoute, signInAccountKey } from '#/lib/rate-limit'
 import { redirectKind } from '#/lib/redirect-kind'
 import { CONTENT_SECURITY_POLICY, withSecurityHeaders } from '#/lib/security-headers'
 
@@ -12,6 +12,53 @@ describe('canonicalMailbox', () => {
 
   it('keeps dots elsewhere, where they can be different people', () => {
     expect(canonicalMailbox('a.b+c@school.org')).toBe('a.b@school.org')
+  })
+})
+
+const ipHeaders = (ip?: string) => new Headers(ip ? { 'cf-connecting-ip': ip } : {})
+
+describe('clientKey', () => {
+  it('keys IPv4 on the full address', () => {
+    expect(clientKey(ipHeaders('203.0.113.7'))).toBe('203.0.113.7')
+  })
+
+  it('keys IPv6 on its /64, however the address is written', () => {
+    const same = [
+      '2001:db8:1:2::1',
+      '2001:0db8:0001:0002:ffff:ffff:ffff:ffff',
+      '2001:DB8:1:2:abcd::9',
+    ]
+    expect(new Set(same.map((ip) => clientKey(ipHeaders(ip))))).toEqual(
+      new Set(['2001:db8:1:2::/64']),
+    )
+    expect(clientKey(ipHeaders('2001:db8::1'))).toBe('2001:db8:0:0::/64')
+    expect(clientKey(ipHeaders('2001:db8:1:3::1'))).not.toBe('2001:db8:1:2::/64')
+  })
+
+  it('keeps IPv4-mapped addresses apart, and has no key without an IP', () => {
+    expect(clientKey(ipHeaders('::ffff:203.0.113.7'))).toBe('::ffff:203.0.113.7')
+    expect(clientKey(ipHeaders())).toBeNull()
+  })
+})
+
+describe('signInAccountKey', () => {
+  const attempt = (body: unknown) =>
+    new Request('https://example.test/api/auth/sign-in/email', {
+      method: 'POST',
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    })
+
+  it('is the same for every alias of one mailbox, and leaves the body readable', async () => {
+    const request = attempt({ email: 'n.ame+x@gmail.com', password: 'pw' })
+    const key = await signInAccountKey(request)
+    expect(key).toBe(await signInAccountKey(attempt({ email: 'NAME@gmail.com' })))
+    expect(key).not.toContain('name')
+    await expect(request.json()).resolves.toMatchObject({ password: 'pw' })
+  })
+
+  it('has no key for a body without an email', async () => {
+    expect(await signInAccountKey(attempt('not json'))).toBeNull()
+    expect(await signInAccountKey(attempt({ email: 4 }))).toBeNull()
   })
 })
 

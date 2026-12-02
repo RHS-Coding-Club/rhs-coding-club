@@ -204,3 +204,57 @@ describe('Turnstile on the routes that send email', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 })
+
+describe('account endpoints the app replaces', () => {
+  const request = (path: string, body: unknown, cookie = '') =>
+    getAuth().handler(
+      new Request(`${env.APP_URL}/api/auth${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: env.APP_URL, cookie },
+        body: JSON.stringify(body),
+      }),
+    )
+
+  async function signedIn(email: string) {
+    await signUp(email)
+    await getDb()
+      .update(schema.user)
+      .set({ emailVerified: true })
+      .where(eq(schema.user.email, email))
+    const res = await request('/sign-in/email', { email, password: 'password123' })
+    expect(res.status).toBe(200)
+    return res.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; ')
+  }
+
+  it('turns off update-user, so profiles only change through saveProfile', async () => {
+    const cookie = await signedIn('profile@test.local')
+    const res = await request(
+      '/update-user',
+      { image: 'https://tracker.example/p.gif', name: 'x'.repeat(5000) },
+      cookie,
+    )
+    expect(res.status).toBe(404)
+    const row = await getDb().query.user.findFirst({
+      where: eq(schema.user.email, 'profile@test.local'),
+    })
+    expect(row?.image).toBeNull()
+    expect(row?.name).toBe('Test User')
+  })
+
+  it('deletes the avatar photo along with the account', async () => {
+    const cookie = await signedIn('leaving@test.local')
+    const key = `avatar/${crypto.randomUUID()}.png`
+    await env.FILES.put(key, new Uint8Array([1, 2, 3]))
+    await getDb()
+      .update(schema.user)
+      .set({ avatarKey: key })
+      .where(eq(schema.user.email, 'leaving@test.local'))
+
+    const res = await request('/delete-user', { password: 'password123' }, cookie)
+    expect(res.status).toBe(200)
+    await vi.waitFor(async () => expect(await env.FILES.head(key)).toBeNull())
+  })
+})

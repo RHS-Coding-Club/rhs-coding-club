@@ -11,7 +11,10 @@ export function SocialButtons({ callbackURL }: { callbackURL: string }) {
 
   const go = (provider: Provider) => {
     setPending(provider)
-    void signIn.social({ provider, callbackURL }).catch(() => setPending(null))
+    // Failures come back to the login page, which explains them (see SOCIAL_ERRORS).
+    void signIn
+      .social({ provider, callbackURL, errorCallbackURL: '/login' })
+      .catch(() => setPending(null))
   }
 
   return (

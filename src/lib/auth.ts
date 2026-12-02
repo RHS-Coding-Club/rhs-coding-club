@@ -10,6 +10,8 @@ import { getDb, schema } from '#/db'
 import { canonicalMailbox } from '#/lib/email-address'
 import { MCP_SCOPE, mcpResource } from '#/lib/mcp-config'
 import { sendEmail } from '#/services/email'
+import { unreferencedKeys } from '#/services/file-refs'
+import { deleteFile } from '#/services/files'
 import type { EmailMessage } from '#/services/email'
 import { renderEmail, siteUrl } from '#/services/email-templates'
 import {
@@ -240,9 +242,12 @@ function createAuth() {
       },
     },
     socialProviders,
-    // Nothing here calls this, and login resends the link on its own path. Open,
-    // it would mail any unconfirmed account without a Turnstile check.
-    disabledPaths: ['/send-verification-email'],
+    // Nothing here calls these. /send-verification-email would mail any
+    // unconfirmed account without a Turnstile check (login resends the link on
+    // its own path). /update-user would let anyone skip profileSchema and set
+    // any https URL as their avatar, which every visitor's browser then
+    // fetches; profile edits go through saveProfile instead.
+    disabledPaths: ['/send-verification-email', '/update-user'],
     hooks: {
       // These two send email to whatever address is typed, so bots are kept out
       // of them. Login isn't gated: it only sends mail after a correct password
@@ -295,7 +300,10 @@ function createAuth() {
       }),
     ],
     account: {
-      accountLinking: { enabled: true, trustedProviders: ['google', 'github'] },
+      // Not `trustedProviders`: that links even when the provider says the email
+      // is unverified. Google and GitHub both report verified addresses, so
+      // linking still works for everyone who really owns the address.
+      accountLinking: { enabled: true },
     },
     session: {
       expiresIn: 60 * 60 * 24 * 30,
@@ -330,6 +338,14 @@ function createAuth() {
                 'You are the only admin. Make someone else an admin before deleting your account.',
             })
           }
+        },
+        // The cascade clears the avatar column but not the photo itself, which
+        // /files would keep serving. Shared keys (an officer card) are kept.
+        afterDelete: async (u) => {
+          const key = (u as { avatarKey?: unknown }).avatarKey
+          if (typeof key !== 'string' || !key) return
+          const [unused] = await unreferencedKeys(getDb(), [key])
+          if (unused) await deleteFile(env.FILES, unused)
         },
       },
     },
