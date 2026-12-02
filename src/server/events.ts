@@ -1,9 +1,6 @@
 import { createServerFn } from '@tanstack/react-start'
 import { notFound } from '@tanstack/react-router'
-import { getRequestHeaders } from '@tanstack/react-start/server'
 import { getDb } from '#/db'
-import { getAuth } from '#/lib/auth'
-import { isRole } from '#/lib/roles'
 import {
   checkInSchema,
   eventIdSchema,
@@ -13,16 +10,19 @@ import {
   saveEventSchema,
   setCheckInSchema,
 } from '#/lib/schemas/events'
-import { requireMember, requireOfficer, requireUser } from '#/server/auth'
+import {
+  readSessionUser,
+  requireMember,
+  requireOfficer,
+  requireUser,
+} from '#/server/auth'
 import * as events from '#/services/events'
 import type { Viewer } from '#/services/events'
 
 /** The signed-in viewer for public reads (their RSVP, their attendance), or null. */
 async function viewer(): Promise<Viewer | null> {
-  const session = await getAuth().api.getSession({ headers: getRequestHeaders() })
-  if (!session) return null
-  const role = (session.user as { role?: unknown }).role
-  return { id: session.user.id, role: isRole(role) ? role : 'guest' }
+  const user = await readSessionUser()
+  return user ? { id: user.id, role: user.role } : null
 }
 
 // ---------- Public ----------

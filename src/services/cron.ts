@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:workers'
 import { getDb } from '#/db'
 import { announceChallenges } from './challenges'
 import { sendEventReminders } from './events'
@@ -5,6 +6,7 @@ import { syncGithubInvites } from './github'
 import { sendWeeklyDigest } from './digest'
 import { runScheduledBackup } from './backups'
 import { cleanUpMcp } from '#/mcp/cleanup'
+import { cleanUpUploads } from './uploads'
 
 // Keep these in sync with `triggers.crons` in wrangler.jsonc.
 export const HOURLY = '0 * * * *'
@@ -29,6 +31,7 @@ export async function runScheduled(cron: string, now = new Date()) {
             eventReminders: () => sendEventReminders(db, now),
             githubInvites: () => syncGithubInvites(db, now),
             mcpCleanUp: () => cleanUpMcp(db, now),
+            uploadCleanUp: () => cleanUpUploads(db, env.FILES, now),
           }
 
   const results = await Promise.allSettled(

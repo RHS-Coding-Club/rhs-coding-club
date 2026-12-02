@@ -397,6 +397,8 @@ export const newsletterSubscriber = sqliteTable('newsletter_subscriber', {
     .notNull()
     .$defaultFn(() => new Date()),
   unsubscribedAt: integer('unsubscribed_at', { mode: 'timestamp_ms' }),
+  /** Set when the address owner presses the link in the confirmation email. */
+  confirmedAt: integer('confirmed_at', { mode: 'timestamp_ms' }),
 })
 
 /** A newsletter sent to subscribers. `content` is a rich-text document (JSON). */
@@ -421,6 +423,28 @@ export const contactMessage = sqliteTable('contact_message', {
     .notNull()
     .$defaultFn(() => new Date()),
 })
+
+// ---------- Uploads ----------
+
+/**
+ * Who uploaded each recent file. It drives the daily upload cap and the cleanup
+ * that deletes files nothing came to use; rows are removed by that cleanup.
+ * Not backed up: it only matters for a day or two.
+ */
+export const upload = sqliteTable(
+  'upload',
+  {
+    key: text('key').primaryKey(),
+    userId: text('user_id').references(() => user.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    index('upload_user_idx').on(t.userId, t.createdAt),
+    index('upload_created_idx').on(t.createdAt),
+  ],
+)
 
 // ---------- Settings ----------
 

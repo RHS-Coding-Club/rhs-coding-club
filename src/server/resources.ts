@@ -1,20 +1,22 @@
 import { createServerFn } from '@tanstack/react-start'
-import { getRequestHeaders } from '@tanstack/react-start/server'
 import { getDb } from '#/db'
-import { getAuth } from '#/lib/auth'
 import {
   approveResourceSchema,
   resourceIdSchema,
   saveResourceSchema,
   suggestResourceSchema,
 } from '#/lib/schemas/resources'
-import { requireMember, requireOfficer, requireUser } from '#/server/auth'
+import {
+  readSessionUser,
+  requireMember,
+  requireOfficer,
+  requireUser,
+} from '#/server/auth'
 import * as resources from '#/services/resources'
 
 /** The signed-in viewer's id for public reads (null when signed out). */
 async function viewerId() {
-  const session = await getAuth().api.getSession({ headers: getRequestHeaders() })
-  return session?.user.id ?? null
+  return (await readSessionUser())?.id ?? null
 }
 
 // ---------- Public ----------

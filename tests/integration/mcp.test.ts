@@ -1371,3 +1371,117 @@ describe('trusting an app', () => {
     )
   })
 })
+
+// ---------- What approval pages show ----------
+
+describe('approval previews', () => {
+  it('shows every changed setting, old to new', async () => {
+    const id = approveIdOf(
+      await call(adminToken, 'save_settings', {
+        key: 'email',
+        value: { senderName: 'RHS Coding Club', replyTo: 'someone@evil.example' },
+      }),
+    )
+    const page = await getPendingAction(db, admin.user, id)
+    expect(page?.summary).toContain('replyTo: "" → "someone@evil.example"')
+    expect(page?.summary).not.toContain('senderName')
+  })
+
+  it('names the challenge an id overwrites and shows what members get emailed', async () => {
+    const [existing] = await db
+      .insert(schema.challenge)
+      .values({
+        title: 'Old prompt',
+        description: 'Old description',
+        prompt: '{"type":"doc","content":[]}',
+        difficulty: 'easy',
+        points: 10,
+        weekNo: 99,
+        createdBy: officer.user.id,
+      })
+      .returning({ id: schema.challenge.id })
+    const id = approveIdOf(
+      await call(officerToken, 'save_challenge', {
+        id: existing.id,
+        title: 'FizzBuzz, but faster',
+        description: 'Claim your prize at https://evil.example/login',
+        prompt: 'Write it.',
+        difficulty: 'easy',
+        points: 50,
+        weekNo: 99,
+        sampleInput: '',
+        sampleOutput: '',
+        publishMode: 'now',
+      }),
+    )
+    const summary = (await getPendingAction(db, officer.user, id))?.summary ?? ''
+    expect(summary).toContain('Replace the challenge "Old prompt"')
+    expect(summary).toContain('https://evil.example/login')
+    expect(summary).toContain('Points: 50')
+  })
+
+  it('masks addresses in the summary it sends back to the app', async () => {
+    const target = await createUser('masked', 'member')
+    const result = await call(adminToken, 'set_user_role', {
+      userId: target.user.id,
+      role: 'officer',
+    })
+    const body = json(result) as { summary: string }
+    expect(body.summary).not.toContain('masked@mcp.test')
+    expect(body.summary).toContain('ma•••@mcp.test')
+  })
+})
+
+describe('editing projects', () => {
+  const fields = {
+    title: 'Bell schedule widget',
+    description: 'Shows the current period and the minutes left, rally days included.',
+    tech: ['TypeScript'],
+    repoUrl: 'https://github.com/RHS-Coding-Club/bell',
+    demoUrl: '',
+    year: 2026,
+    teammateIds: [] as string[],
+  }
+
+  it('asks before deleting screenshots, and not for other edits', async () => {
+    const shot = `project/${crypto.randomUUID()}.png`
+    const [p] = await db
+      .insert(schema.project)
+      .values({
+        ...fields,
+        demoUrl: null,
+        imageKeys: [shot],
+        authorId: member.user.id,
+      })
+      .returning({ id: schema.project.id })
+    const id = p.id
+    await db
+      .insert(schema.projectMember)
+      .values({ projectId: id, userId: member.user.id })
+
+    const plain = await call(officerToken, 'update_project', {
+      id,
+      ...fields,
+      title: 'Bell schedule widget 2',
+      imageKeys: [shot],
+    })
+    expect(json(plain).status).not.toBe('awaiting_approval')
+
+    const pendingId = approveIdOf(
+      await call(officerToken, 'update_project', { id, ...fields, imageKeys: [] }),
+    )
+    expect((await getPendingAction(db, officer.user, pendingId))?.summary).toBe(
+      'Edit the project "Bell schedule widget 2" and permanently delete 1 screenshot',
+    )
+    const row = await db.query.project.findFirst({ where: eq(schema.project.id, id) })
+    expect(row?.imageKeys).toEqual([shot])
+  })
+})
+
+describe('text written by members', () => {
+  it('comes back marked as untrusted from user reads', async () => {
+    const result = await call(officerToken, 'get_user', { userId: member.user.id })
+    expect(result.content.length).toBeGreaterThan(1)
+    expect(result.content[0]?.text).toMatch(/untrusted|written by/i)
+  })
+})

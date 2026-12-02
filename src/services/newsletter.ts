@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm'
 import type { Db } from '#/db'
 import { schema } from '#/db'
 import { parseRichText, plainText, richTextToEmailHtml } from '#/lib/rich-text'
@@ -14,34 +14,104 @@ export class NewsletterError extends Error {
   }
 }
 
+/** How often a pending address can be sent another confirmation email. */
+const CONFIRM_RESEND_MS = 24 * 60 * 60 * 1000
+
 /**
- * Adds an address to the newsletter list. Emails are stored lowercase and
- * trimmed so the unique index catches case variants; an existing row is left
- * untouched (the unsubscribe token must stay stable once mailed out).
+ * The email that asks an address owner to confirm. The link opens a page with
+ * a button, so a mail scanner opening it confirms nothing.
  */
-export async function subscribeEmail(db: Db, email: string) {
+export function confirmationEmail(to: string, token: string): EmailMessage {
+  const { html, text } = renderEmail({
+    preheader: 'One click to start getting the RHS Coding Club newsletter.',
+    heading: 'Confirm your subscription',
+    paragraphs: [
+      'Someone asked to send the RHS Coding Club newsletter to this address.',
+      'Press the button to confirm. Until you do, we send nothing else.',
+    ],
+    cta: {
+      label: 'Confirm my subscription',
+      href: siteUrl(`/newsletter/confirm?token=${encodeURIComponent(token)}`),
+    },
+    footer: "If this wasn't you, ignore this email and you won't hear from us again.",
+  })
+  return {
+    to,
+    subject: 'Confirm your RHS Coding Club newsletter subscription',
+    html,
+    text,
+  }
+}
+
+/**
+ * Adds an address to the newsletter list as pending, and emails it a link to
+ * confirm. Anyone can type any address here, so nothing but that one email is
+ * sent until the owner confirms. A pending address can ask again once a day;
+ * a confirmed or unsubscribed one is left untouched (the token must stay
+ * stable once mailed out). Emails are stored lowercase and trimmed so the
+ * unique index catches case variants.
+ */
+export async function subscribeEmail(db: Db, email: string, now = new Date()) {
   const normalized = email.trim().toLowerCase()
+  const t = schema.newsletterSubscriber
   const inserted = await db
-    .insert(schema.newsletterSubscriber)
-    .values({ email: normalized, unsubscribeToken: crypto.randomUUID() })
-    .onConflictDoNothing({ target: schema.newsletterSubscriber.email })
-    .returning({ id: schema.newsletterSubscriber.id })
+    .insert(t)
+    .values({
+      email: normalized,
+      unsubscribeToken: crypto.randomUUID(),
+      subscribedAt: now,
+    })
+    .onConflictDoNothing({ target: t.email })
+    .returning({ token: t.unsubscribeToken })
+  // Claimed in one statement, so two requests at once send one email.
+  const resend =
+    inserted.length > 0
+      ? []
+      : await db
+          .update(t)
+          .set({ subscribedAt: now })
+          .where(
+            and(
+              eq(t.email, normalized),
+              isNull(t.confirmedAt),
+              isNull(t.unsubscribedAt),
+              lt(t.subscribedAt, new Date(now.getTime() - CONFIRM_RESEND_MS)),
+            ),
+          )
+          .returning({ token: t.unsubscribeToken })
+  const token = inserted.at(0)?.token ?? resend.at(0)?.token
+  if (token) await sendEmail(db, confirmationEmail(normalized, token), 'public')
   return { email: normalized, created: inserted.length > 0 }
+}
+
+/** Confirms the token's address. Repeats are a no-op; unsubscribed stays unsubscribed. */
+export async function confirmByToken(db: Db, token: string, now = new Date()) {
+  const state = await subscriberByToken(db, token)
+  if (state.status !== 'pending') return state
+  const t = schema.newsletterSubscriber
+  await db
+    .update(t)
+    .set({ confirmedAt: now })
+    .where(and(eq(t.unsubscribeToken, token), isNull(t.confirmedAt)))
+  return { status: 'active' as const, email: state.email }
 }
 
 // ---------- unsubscribe by token ----------
 
 export type TokenState =
-  { status: 'invalid' } | { status: 'active' | 'unsubscribed'; email: string }
+  { status: 'invalid' } | { status: 'pending' | 'active' | 'unsubscribed'; email: string }
 
-/** What the unsubscribe page shows for a token. Read-only. */
+/** What the confirm and unsubscribe pages show for a token. Read-only. */
 export async function subscriberByToken(db: Db, token: string): Promise<TokenState> {
   const row = await db.query.newsletterSubscriber.findFirst({
     where: eq(schema.newsletterSubscriber.unsubscribeToken, token),
-    columns: { email: true, unsubscribedAt: true },
+    columns: { email: true, unsubscribedAt: true, confirmedAt: true },
   })
   if (!row) return { status: 'invalid' }
-  return { status: row.unsubscribedAt ? 'unsubscribed' : 'active', email: row.email }
+  return {
+    status: row.unsubscribedAt ? 'unsubscribed' : row.confirmedAt ? 'active' : 'pending',
+    email: row.email,
+  }
 }
 
 /** Unsubscribes the token's address. Repeats are a no-op. */
@@ -68,7 +138,8 @@ export async function resubscribeByToken(db: Db, token: string) {
     .update(schema.newsletterSubscriber)
     .set({ unsubscribedAt: null, subscribedAt: new Date() })
     .where(eq(schema.newsletterSubscriber.unsubscribeToken, token))
-  return { status: 'active' as const, email: state.email }
+  // Pending again if it was never confirmed.
+  return subscriberByToken(db, token)
 }
 
 // ---------- admin: subscribers and issues ----------
@@ -80,9 +151,21 @@ export async function listSubscribers(db: Db) {
       email: schema.newsletterSubscriber.email,
       subscribedAt: schema.newsletterSubscriber.subscribedAt,
       unsubscribedAt: schema.newsletterSubscriber.unsubscribedAt,
+      confirmedAt: schema.newsletterSubscriber.confirmedAt,
     })
     .from(schema.newsletterSubscriber)
     .orderBy(desc(schema.newsletterSubscriber.subscribedAt))
+}
+
+/** Active means confirmed and still subscribed; pending addresses get nothing yet. */
+export function subscriberCounts(
+  rows: { unsubscribedAt: Date | null; confirmedAt: Date | null }[],
+) {
+  const unsubscribed = rows.filter((r) => r.unsubscribedAt !== null).length
+  const pending = rows.filter(
+    (r) => r.unsubscribedAt === null && r.confirmedAt === null,
+  ).length
+  return { active: rows.length - unsubscribed - pending, pending, unsubscribed }
 }
 
 export async function listIssues(db: Db) {
@@ -216,19 +299,4 @@ export async function sendIssue(db: Db, id: string, now = new Date()) {
     .set({ recipientCount: recipients.length })
     .where(eq(schema.newsletterIssue.id, id))
   return { recipients: recipients.length, ...result }
-}
-
-export async function subscriberCounts(db: Db) {
-  const [active, total] = await Promise.all([
-    db
-      .select({ n: sql<number>`count(*)`.mapWith(Number) })
-      .from(schema.newsletterSubscriber)
-      .where(isNull(schema.newsletterSubscriber.unsubscribedAt)),
-    db
-      .select({ n: sql<number>`count(*)`.mapWith(Number) })
-      .from(schema.newsletterSubscriber)
-      .where(isNotNull(schema.newsletterSubscriber.email)),
-  ])
-  const a = active[0]?.n ?? 0
-  return { active: a, unsubscribed: (total[0]?.n ?? 0) - a }
 }

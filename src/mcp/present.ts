@@ -1,5 +1,6 @@
 import { docToMarkdown } from '#/lib/markdown'
 import { parseRichText } from '#/lib/rich-text'
+import { maskEmail } from '#/lib/schemas/newsletter'
 
 // A bare address, wherever it sits: under `to`, in a list, or under a key
 // a future tool names differently. Requiring a dot after the @ leaves
@@ -9,6 +10,11 @@ const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 // maskEmail's "ad•••@example.com" is safe to show, so it stays.
 const isAddress = (v: unknown) =>
   typeof v === 'string' && !v.includes('•') && ADDRESS.test(v.trim())
+
+/** Masks every address inside free text, such as an approval summary. */
+export function maskAddresses(text: string): string {
+  return text.replace(/[^\s@"'()<>]+@[^\s@"'()<>]+\.[^\s@"'()<>.,;]+/g, maskEmail)
+}
 
 /**
  * What an AI app sees of a tool result. Rich-text documents become Markdown,

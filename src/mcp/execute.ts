@@ -4,9 +4,9 @@ import { env } from 'cloudflare:workers'
 import { schema } from '#/db'
 import type { Db } from '#/db'
 import { hasRole } from '#/lib/roles'
-import { present } from './present'
+import { maskAddresses, present } from './present'
 import { TOOLS } from './tools'
-import type { McpTool, McpUser } from './types'
+import type { McpTool, McpUser, ToolContext } from './types'
 
 const APPROVAL_MINUTES = 30
 const MAX_AUDIT_ARGS = 2000
@@ -122,8 +122,10 @@ function success(tool: McpTool, result: unknown): ToolResult {
   }
 }
 
-function needsApproval(tool: McpTool, data: never) {
-  return typeof tool.confirm === 'function' ? tool.confirm(data) : tool.confirm === true
+async function needsApproval(tool: McpTool, data: never, ctx: ToolContext) {
+  return typeof tool.confirm === 'function'
+    ? await tool.confirm(data, ctx)
+    : tool.confirm === true
 }
 
 /**
@@ -142,8 +144,13 @@ async function approvalModeOf({ db, user, clientId }: Caller) {
   return row?.mode ?? ('website' as const)
 }
 
-/** The fallback: a link to the website's approval page. */
-function approvalLink(id: string, summary: string, expiresAt: Date): ToolResult {
+/**
+ * The fallback: a link to the website's approval page. The summary goes back
+ * to the AI, so addresses in it are masked like any other result; the website
+ * page shows them in full to the person approving.
+ */
+function approvalLink(id: string, fullSummary: string, expiresAt: Date): ToolResult {
+  const summary = maskAddresses(fullSummary)
   const approveUrl = `${env.APP_URL}/admin/mcp/${id}`
   return {
     isError: false,
@@ -185,7 +192,7 @@ export async function callTool(
   const ctx = { db: caller.db, user: caller.user }
 
   try {
-    const risky = needsApproval(tool, data)
+    const risky = await needsApproval(tool, data, ctx)
     const mode = risky ? await approvalModeOf(caller) : null
     const trusted = mode === 'skip'
     if (risky && !trusted) {

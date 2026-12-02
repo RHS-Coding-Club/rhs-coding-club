@@ -220,7 +220,7 @@ function NewsletterCard({ theme }: { theme: Theme }) {
           >
             {status.kind === 'ok' && (
               <span className="enter text-white">
-                You're on the list. See you in the next update.
+                Almost there. Check your inbox and confirm to get the next update.
               </span>
             )}
             {status.kind === 'error' && (

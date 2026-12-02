@@ -3,8 +3,10 @@ import { env } from 'cloudflare:workers'
 import { hasRole } from '#/lib/roles'
 import type { Role } from '#/lib/roles'
 import { AuthError, requireUser } from '#/server/auth'
-import { UPLOAD_PURPOSES, UploadError, putImage } from '#/services/files'
+import { getDb } from '#/db'
+import { UPLOAD_PURPOSES, UploadError } from '#/services/files'
 import type { UploadPurpose } from '#/services/files'
+import { storeUpload } from '#/services/uploads'
 
 /** Anyone signed in sets an avatar, members add project shots, officers the rest. */
 const MIN_ROLE: Record<UploadPurpose, Role> = {
@@ -17,8 +19,9 @@ const MIN_ROLE: Record<UploadPurpose, Role> = {
 }
 
 /**
- * Uploads one image. Send a FormData with `file` and `purpose`; returns the R2
- * key to store on the row. Use the `ImageUpload` component on the client.
+ * Uploads one image, within the daily cap in `DAILY_UPLOADS`. Send a FormData
+ * with `file` and `purpose`; returns the R2 key to store on the row. Use the
+ * `ImageUpload` component on the client.
  */
 export const uploadImage = createServerFn({ method: 'POST' })
   .middleware([requireUser])
@@ -37,6 +40,12 @@ export const uploadImage = createServerFn({ method: 'POST' })
   .handler(async ({ data, context }) => {
     if (!hasRole(context.user.role, MIN_ROLE[data.purpose]))
       throw new AuthError('FORBIDDEN')
-    const key = await putImage(env.FILES, data.purpose, data.file)
+    const key = await storeUpload(
+      getDb(),
+      env.FILES,
+      context.user,
+      data.purpose,
+      data.file,
+    )
     return { key }
   })

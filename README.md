@@ -4,6 +4,8 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/RHS-Coding-Club/rhs-coding-club/badge)](https://scorecard.dev/viewer/?uri=github.com/RHS-Coding-Club/rhs-coding-club)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[![The RHS Coding Club homepage: "Learn to code. Ship with friends."](.github/assets/homepage.webp)](https://rhs.riponhighcodingclub.workers.dev)
+
 The website for the Ripon High School Coding Club: weekly challenges, events and RSVPs, member projects, a blog, learning resources, and a points and badges system.
 
 Live at **https://rhs.riponhighcodingclub.workers.dev**.

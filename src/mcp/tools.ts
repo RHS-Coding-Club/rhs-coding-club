@@ -52,7 +52,8 @@ import * as challenges from '#/services/challenges'
 import * as contact from '#/services/contact'
 import * as events from '#/services/events'
 import { unreferencedKeys } from '#/services/file-refs'
-import { UploadError, deleteFile, putImage } from '#/services/files'
+import { UploadError, deleteFile } from '#/services/files'
+import { storeUpload } from '#/services/uploads'
 import * as github from '#/services/github'
 import { getAdminOverview } from '#/services/home'
 import * as members from '#/services/members'
@@ -61,6 +62,7 @@ import * as newsletter from '#/services/newsletter'
 import * as officers from '#/services/officers'
 import * as projects from '#/services/projects'
 import * as resources from '#/services/resources'
+import { getSetting } from '#/services/settings'
 import { saveSettingAs, settingsOverview } from '#/services/settings-admin'
 import type { McpTool, ToolContext, ToolEffect } from './types'
 
@@ -76,7 +78,8 @@ function tool<TInput extends z.ZodType>(def: {
   effect: ToolEffect
   input: TInput
   run: (ctx: ToolContext, data: z.output<TInput>) => Promise<unknown>
-  confirm?: true | ((data: z.output<TInput>) => boolean)
+  confirm?:
+    true | ((data: z.output<TInput>, ctx: ToolContext) => boolean | Promise<boolean>)
   preview?: (ctx: ToolContext, data: z.output<TInput>) => Promise<string>
   revealEmails?: boolean
   untrusted?: boolean
@@ -122,6 +125,53 @@ async function titleOf(
 async function deleteProjectImages(db: Db, keys: string[]) {
   const orphaned = await unreferencedKeys(db, keys)
   await Promise.all(orphaned.map((k) => deleteFile(env.FILES, k).catch(() => undefined)))
+}
+
+/** Quotes a value for an approval preview, cut short so the page stays readable. */
+function shown(value: unknown, max = 300) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? null)
+  return JSON.stringify(text.length > max ? `${text.slice(0, max)}…` : text)
+}
+
+/**
+ * Every field a settings save would change, old value to new. The new values
+ * are what is being approved, so they are shown as they are, not summarized.
+ */
+async function settingsChanges(db: Db, data: { key: string; value: unknown }) {
+  const parsed = saveSettingSchema.safeParse(data)
+  if (!parsed.success)
+    return `Replace the "${data.key}" settings (the new values are invalid)`
+  const current = (await getSetting(db, parsed.data.key)) as Record<string, unknown>
+  const next = parsed.data.value as Record<string, unknown>
+  const changes = [...new Set([...Object.keys(current), ...Object.keys(next)])]
+    .filter((k) => JSON.stringify(current[k]) !== JSON.stringify(next[k]))
+    .map((k) => `${k}: ${shown(current[k])} → ${shown(next[k])}`)
+  return changes.length === 0
+    ? `Save the "${data.key}" settings unchanged`
+    : `Change the "${data.key}" settings. ${changes.join('; ')}`
+}
+
+/** What an MCP project edit would take away: screenshots it deletes, people it removes. */
+async function projectRemovals(
+  db: Db,
+  data: { id: string; imageKeys: string[]; teammateIds: string[] },
+) {
+  const row = await db.query.project.findFirst({
+    where: eq(schema.project.id, data.id),
+    columns: { title: true, imageKeys: true, authorId: true },
+  })
+  if (!row) return null
+  const team = await db
+    .select({ id: schema.user.id, name: schema.user.name })
+    .from(schema.projectMember)
+    .innerJoin(schema.user, eq(schema.user.id, schema.projectMember.userId))
+    .where(eq(schema.projectMember.projectId, data.id))
+  const keep = new Set([row.authorId, ...data.teammateIds])
+  return {
+    title: row.title,
+    images: row.imageKeys.filter((k) => !data.imageKeys.includes(k)).length,
+    people: team.filter((m) => !keep.has(m.id)).map((m) => `"${m.name}"`),
+  }
 }
 
 async function announceIfLive(db: Db, result: { wentLive: boolean }) {
@@ -250,10 +300,25 @@ export const TOOLS: McpTool[] = [
     input: challengeFormSchema.safeExtend({
       prompt: markdown({ required: true, message: 'Write the prompt.' }),
     }),
-    preview: async (_ctx, data) =>
-      data.publishMode === 'now'
-        ? `Publish the challenge "${data.title}" now and email members about it`
-        : `Schedule the challenge "${data.title}" for ${data.publishAt} and email members when it goes live`,
+    // Everything that goes into the members' email, and which challenge an id
+    // overwrites, since the arguments may come from text the AI was fed.
+    preview: async ({ db }, data) => {
+      const target = data.id
+        ? await titleOf('Replace the challenge', data.id, async () =>
+            db.query.challenge
+              .findFirst({
+                where: eq(schema.challenge.id, data.id ?? ''),
+                columns: { title: true },
+              })
+              .then((r) => r?.title),
+          )
+        : 'Create a challenge'
+      const when =
+        data.publishMode === 'now'
+          ? 'publish it now and email members about it'
+          : `schedule it for ${data.publishAt} and email members when it goes live`
+      return `${target}, ${when}. Title: ${shown(data.title)}. Points: ${data.points}. Description: ${shown(data.description, 1000)}`
+    },
     run: async ({ db, user }, data) =>
       announceIfLive(db, await challenges.saveChallenge(db, data, user.id)),
   }),
@@ -388,6 +453,8 @@ export const TOOLS: McpTool[] = [
     name: 'get_attendance',
     title: 'Get an event attendance sheet',
     description: 'Who RSVPed and who was marked present.',
+    // Display names, and for get_user application answers, are written by members.
+    untrusted: true,
     effect: 'read',
     input: eventIdSchema,
     run: ({ db }, data) => events.getAttendanceSheet(db, data.eventId),
@@ -433,9 +500,26 @@ export const TOOLS: McpTool[] = [
     name: 'update_project',
     title: 'Edit a project',
     description:
-      'Replaces a project. Read it with get_project first and send every field back. Keys in imageKeys come from the project, since upload_image does not make project screenshots.',
+      'Replaces a project. Read it with get_project first and send every field back. Keys in imageKeys come from the project, since upload_image does not make project screenshots. Removing screenshots or teammates needs approval on the website.',
     effect: 'write',
     input: updateProjectSchema,
+    // Dropping screenshots deletes them for good, and dropping teammates takes
+    // back their points, so those edits wait for a person.
+    confirm: async (data, { db }) => {
+      const removed = await projectRemovals(db, data)
+      return removed !== null && (removed.images > 0 || removed.people.length > 0)
+    },
+    preview: async ({ db }, data) => {
+      const removed = await projectRemovals(db, data)
+      if (!removed) return `Edit a project with unknown id ${data.id}`
+      const parts = [
+        removed.images > 0 &&
+          `permanently delete ${removed.images} screenshot${removed.images === 1 ? '' : 's'}`,
+        removed.people.length > 0 &&
+          `take ${removed.people.join(', ')} off the team, reversing their points for it`,
+      ].filter(Boolean)
+      return `Edit the project "${removed.title}"${parts.length ? ` and ${parts.join(' and ')}` : ''}`
+    },
     run: async ({ db, user }, { id, ...input }) => {
       const result = await projects.updateProject(db, user, id, input)
       await deleteProjectImages(db, result.unusedKeys)
@@ -681,6 +765,8 @@ export const TOOLS: McpTool[] = [
     name: 'list_badge_holders',
     title: 'List who holds a badge',
     description: 'Members holding a badge and when they earned it.',
+    // Display names, and for get_user application answers, are written by members.
+    untrusted: true,
     effect: 'read',
     input: badgeIdSchema,
     run: ({ db }, data) => badges.badgeHolders(db, data.id),
@@ -717,10 +803,9 @@ export const TOOLS: McpTool[] = [
         newsletter.listSubscribers(db),
         newsletter.listIssues(db),
       ])
-      const active = subscribers.filter((s) => s.unsubscribedAt === null).length
       return {
         issues,
-        counts: { active, unsubscribed: subscribers.length - active },
+        counts: newsletter.subscriberCounts(subscribers),
         subscribers: subscribers.map((s) => ({
           ...s,
           maskedAddress: maskEmail(s.email),
@@ -844,14 +929,15 @@ export const TOOLS: McpTool[] = [
       url: z.url({ protocol: /^https$/ }).max(2000),
       purpose: z.enum(UPLOAD_PURPOSES),
     }),
-    run: async (_ctx, data) => {
+    run: async ({ db, user }, data) => {
       const res = await fetch(data.url, {
         redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       })
       if (!res.ok) throw new UploadError(`That URL returned ${res.status}.`)
       const type = (res.headers.get('content-type') ?? '').split(';')[0]?.trim() ?? ''
-      const key = await putImage(env.FILES, data.purpose, await readCapped(res, type))
+      const file = await readCapped(res, type)
+      const key = await storeUpload(db, env.FILES, user, data.purpose, file)
       return { key, path: `/files/${key}` }
     },
   }),
@@ -878,7 +964,7 @@ export const TOOLS: McpTool[] = [
       key: z.enum(['club-info', 'social', 'points', 'github-org', 'email']),
       value: z.record(z.string(), z.unknown()),
     }),
-    preview: async (_ctx, data) => `Replace the "${data.key}" settings`,
+    preview: ({ db }, data) => settingsChanges(db, data),
     run: ({ db, user }, data) => {
       const parsed = saveSettingSchema.parse(data)
       return saveSettingAs(db, user, parsed.key, parsed.value as never)
@@ -891,6 +977,8 @@ export const TOOLS: McpTool[] = [
     title: 'List users',
     description:
       'Search accounts by name or email, and filter by role. Addresses are left out of the results; use get_user for one person.',
+    // Display names, and for get_user application answers, are written by members.
+    untrusted: true,
     effect: 'read',
     input: listUsersSchema,
     run: ({ db }, data) => members.listUsers(db, data),
@@ -899,6 +987,8 @@ export const TOOLS: McpTool[] = [
     name: 'get_user',
     title: 'Get a user',
     description: 'One account in detail, including its email address and point history.',
+    // Display names, and for get_user application answers, are written by members.
+    untrusted: true,
     effect: 'read',
     revealEmails: true,
     input: userIdSchema,

@@ -3,7 +3,7 @@ import { getRequestHeaders } from '@tanstack/react-start/server'
 import { env } from 'cloudflare:workers'
 import { z } from 'zod'
 import { getDb } from '#/db'
-import { isRateLimited } from '#/lib/rate-limit'
+import { clientKey, isRateLimited } from '#/lib/rate-limit'
 import {
   issueIdSchema,
   issueSchema,
@@ -20,11 +20,14 @@ export const newsletterSchema = z.object({
   turnstileToken: z.string().max(2048).optional(),
 })
 
-/** Public: the footer signup. Duplicates are a silent success. */
+/**
+ * Public: the footer signup. Adds the address as pending and emails it a
+ * confirmation link. Duplicates are a silent success.
+ */
 export const subscribeNewsletter = createServerFn({ method: 'POST' })
   .validator(newsletterSchema)
   .handler(async ({ data }) => {
-    const ip = getRequestHeaders().get('cf-connecting-ip')
+    const ip = clientKey(getRequestHeaders())
     if (await isRateLimited(env.FORM_LIMIT, ip))
       throw new newsletter.NewsletterError('Too many attempts. Try again in a minute.')
     if (!(await passesTurnstile(TURNSTILE_ACTIONS.newsletter, data.turnstileToken, ip)))
@@ -49,6 +52,13 @@ export const getUnsubscribeState = createServerFn({ method: 'GET' })
     return present(await newsletter.subscriberByToken(getDb(), data.token))
   })
 
+/** The button on the confirmation page; opening the emailed link alone does nothing. */
+export const confirmSubscription = createServerFn({ method: 'POST' })
+  .validator(tokenSchema)
+  .handler(async ({ data }) =>
+    present(await newsletter.confirmByToken(getDb(), data.token)),
+  )
+
 export const unsubscribe = createServerFn({ method: 'POST' })
   .validator(tokenSchema)
   .handler(async ({ data }) =>
@@ -71,12 +81,7 @@ export const getNewsletterAdmin = createServerFn({ method: 'GET' })
       newsletter.listSubscribers(db),
       newsletter.listIssues(db),
     ])
-    const active = subscribers.filter((s) => s.unsubscribedAt === null).length
-    return {
-      subscribers,
-      issues,
-      counts: { active, unsubscribed: subscribers.length - active },
-    }
+    return { subscribers, issues, counts: newsletter.subscriberCounts(subscribers) }
   })
 
 export const saveIssue = createServerFn({ method: 'POST' })

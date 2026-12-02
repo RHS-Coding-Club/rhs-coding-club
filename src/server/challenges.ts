@@ -1,8 +1,5 @@
 import { createServerFn } from '@tanstack/react-start'
-import { getRequestHeaders } from '@tanstack/react-start/server'
 import { getDb } from '#/db'
-import { getAuth } from '#/lib/auth'
-import { isRole } from '#/lib/roles'
 import {
   challengeFormSchema,
   challengeIdSchema,
@@ -11,16 +8,14 @@ import {
   submissionFilterSchema,
   submitSolutionSchema,
 } from '#/lib/schemas/challenges'
-import { requireMember, requireOfficer } from '#/server/auth'
+import { readSessionUser, requireMember, requireOfficer } from '#/server/auth'
 import * as challenges from '#/services/challenges'
 import { getSetting } from '#/services/settings'
 
 /** The signed-in viewer for public reads (null when signed out). */
 async function viewer() {
-  const session = await getAuth().api.getSession({ headers: getRequestHeaders() })
-  if (!session) return null
-  const role = (session.user as { role?: unknown }).role
-  return { id: session.user.id, role: isRole(role) ? role : ('guest' as const) }
+  const user = await readSessionUser()
+  return user ? { id: user.id, role: user.role } : null
 }
 
 // ---------- Public ----------

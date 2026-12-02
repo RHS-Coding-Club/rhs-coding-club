@@ -32,14 +32,23 @@ export class UploadError extends Error {
   }
 }
 
-/** Validates an image and stores it under `<purpose>/<uuid>.<ext>`. Returns the key. */
-export async function putImage(bucket: R2Bucket, purpose: UploadPurpose, file: File) {
+/** Validates an image and returns the key it will be stored under: `<purpose>/<uuid>.<ext>`. */
+export function imageKeyFor(purpose: UploadPurpose, file: File) {
   const ext = IMAGE_TYPES[file.type]
   if (!ext) throw new UploadError('Upload a PNG, JPEG, WebP, GIF, or AVIF image.')
   if (file.size > MAX_UPLOAD_BYTES)
     throw new UploadError('Images must be 5 MB or smaller.')
   if (file.size === 0) throw new UploadError('That file is empty.')
-  const key = `${purpose}/${crypto.randomUUID()}.${ext}`
+  return `${purpose}/${crypto.randomUUID()}.${ext}`
+}
+
+/** Validates an image and stores it under `<purpose>/<uuid>.<ext>`. Returns the key. */
+export async function putImage(
+  bucket: R2Bucket,
+  purpose: UploadPurpose,
+  file: File,
+  key = imageKeyFor(purpose, file),
+) {
   await bucket.put(key, await file.arrayBuffer(), {
     httpMetadata: {
       contentType: file.type,

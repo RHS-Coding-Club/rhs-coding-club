@@ -33,7 +33,10 @@ function UnsubscribePage() {
   const { token } = Route.useSearch()
   const doUnsubscribe = useServerFn(unsubscribe)
   const doResubscribe = useServerFn(resubscribe)
-  const [status, setStatus] = useState<Status>(initial.status)
+  // An unconfirmed address can be taken off the list the same way.
+  const [status, setStatus] = useState<Status>(
+    initial.status === 'pending' ? 'active' : initial.status,
+  )
   const [pending, setPending] = useState(false)
   const email = initial.email
 

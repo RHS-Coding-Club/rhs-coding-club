@@ -44,6 +44,7 @@ export function subscribersToCsv(
     email: string
     subscribedAt: Date | string | number
     unsubscribedAt: Date | string | number | null
+    confirmedAt?: Date | string | number | null
   }[],
 ): string {
   const iso = (v: Date | string | number | null) =>
@@ -53,7 +54,11 @@ export function subscribersToCsv(
     lines.push(
       [
         csvCell(r.email),
-        r.unsubscribedAt === null ? 'active' : 'unsubscribed',
+        r.unsubscribedAt !== null
+          ? 'unsubscribed'
+          : r.confirmedAt === null
+            ? 'unconfirmed'
+            : 'active',
         iso(r.subscribedAt),
         iso(r.unsubscribedAt),
       ].join(','),

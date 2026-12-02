@@ -2,7 +2,7 @@ import { createServerFn } from '@tanstack/react-start'
 import { getRequestHeaders } from '@tanstack/react-start/server'
 import { env } from 'cloudflare:workers'
 import { getDb } from '#/db'
-import { isRateLimited } from '#/lib/rate-limit'
+import { clientKey, isRateLimited } from '#/lib/rate-limit'
 import { contactSchema, markMessageSchema, messageIdSchema } from '#/lib/schemas/contact'
 import { TURNSTILE_ACTIONS, TURNSTILE_FAILED } from '#/lib/turnstile'
 import { requireOfficer } from '#/server/auth'
@@ -19,7 +19,7 @@ export const getContactInfo = createServerFn({ method: 'GET' }).handler(() =>
 export const sendContactMessage = createServerFn({ method: 'POST' })
   .validator(contactSchema)
   .handler(async ({ data }) => {
-    const ip = getRequestHeaders().get('cf-connecting-ip')
+    const ip = clientKey(getRequestHeaders())
     if (await isRateLimited(env.FORM_LIMIT, ip))
       throw new contact.ContactError('Too many messages. Try again in a minute.')
     const { turnstileToken, ...message } = data

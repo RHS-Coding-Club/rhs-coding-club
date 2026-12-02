@@ -13,7 +13,24 @@ import { getClubPulse } from '#/server/public'
 
 // Loose because an MCP app's sign-in arrives here with a signed query that has to
 // stay in the URL: the auth client sends it along when the user logs in.
-const searchSchema = z.looseObject({ redirect: z.string().optional() })
+const searchSchema = z.looseObject({
+  redirect: z.string().optional(),
+  /** Set by Better Auth when a Google or GitHub sign-in fails. */
+  error: z.string().max(100).optional().catch(undefined),
+})
+
+/**
+ * Why a Google or GitHub sign-in failed. The likely "not linked" case: someone
+ * started a password sign-up with this address and never confirmed it, and an
+ * unconfirmed account is never linked to a provider. Resetting the password
+ * proves the address and confirms the account, which unblocks linking.
+ */
+const SOCIAL_ERRORS: Record<string, string> = {
+  account_not_linked:
+    'This email already has a password account that was never confirmed. Use “Forgot password?” to claim it, then Google and GitHub sign-in will work too.',
+}
+const socialError = (code: string | undefined) =>
+  code ? (SOCIAL_ERRORS[code] ?? "That sign-in didn't work. Try again.") : null
 
 export const Route = createFileRoute('/login')({
   validateSearch: searchSchema,
@@ -28,9 +45,9 @@ export const Route = createFileRoute('/login')({
 function LoginPage() {
   const router = useRouter()
   const pulse = Route.useLoaderData()
-  const { redirect: requested } = Route.useSearch()
+  const { redirect: requested, error: providerError } = Route.useSearch()
   const next = safeRedirect(requested)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(socialError(providerError))
   const [pending, setPending] = useState(false)
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
